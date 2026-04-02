@@ -1,0 +1,272 @@
+
+
+# 1 set up environment
+```{r}
+library(Seurat)
+library(cowplot)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(reshape2)
+library(DOSE)
+library(ggrepel)
+library(clusterProfiler)
+library(ggsci)
+library(gridExtra)
+library(pheatmap)
+library(ggpubr)
+library(GSEABase)
+library(org.Mm.eg.db)
+library(stringr)
+library(enrichplot)
+library(stringr)
+library(pheatmap)
+library(ggsci)
+library(ggpubr)
+library(patchwork)
+```
+
+
+# 2 ligand-receptor mapping
+```{r databases}
+library(CellChat)
+library(readxl)
+library(nichenetr)
+library(readr)
+library(tidyr)
+library(dplyr)
+
+# load CellChat default L-R pairs
+CellChatDB <- CellChatDB.mouse
+lr_pairs <- CellChatDB$interaction
+
+# load unmapped ligands
+ligands <- read_excel("/Users/ziyinglin/Downloads/Bulk_RNAseq/Qing_TG_ctrl/Ligands.xlsx")
+ligands <- ligands$Symbol
+
+
+# filter the rows with mapped ligands
+matched_pairs <- lr_pairs %>% 
+  filter(ligand.symbol %in% ligands)
+matched_receptors <- unique(matched_pairs$receptor)
+
+```
+
+
+```{r mapped_pairs}
+result_df <- matched_pairs %>% select(ligand.symbol, receptor.symbol)
+
+# seperate receptor.symbol with comma and space
+df_clean <- result_df %>%
+  separate_rows(receptor.symbol, sep = ",\\s*")
+
+df_clean <- unique(df_clean)
+
+write.csv(df_clean,"/Users/ziyinglin/Downloads/Bulk_RNAseq/Qing_TG_ctrl/mapped_L_R_pairs_onlycellchat.csv",row.names = F)
+```
+
+
+```{r}
+pairs <- read.csv("/Users/ziyinglin/Downloads/Bulk_RNAseq/Qing_TG_ctrl/mapped_L_R_pairs_onlycellchat.csv")
+pairs_receptors <- unique(pairs$receptor.symbol)
+```
+
+
+#** TG neuron **
+```{r}
+# 2 读取数据，筛选CK
+```{r}
+load("~/Downloads/TG_TMJ_Male_Female_scRNAseq/TG/TG.unlabeled.rdata")
+syno.combined <- subset(syno.combined, subset = stim %in% c("TG_M1","TG_F1"))
+```
+
+## 1.1 rename (all cell type)
+```{r}
+
+celltype=data.frame(ClusterID=0:30,
+                    celltype= 0:30) 
+#定义细胞亚群 
+
+#celltype[celltype$ClusterID %in% c( 9,14,15,16,21,29 ),2]='Neuron' 
+celltype[celltype$ClusterID %in% c( 21 ),2]='LTMR' 
+celltype[celltype$ClusterID %in% c( 15 ),2]='NF' 
+celltype[celltype$ClusterID %in% c( 9,16 ),2]='PEP'
+celltype[celltype$ClusterID %in% c( 16 ),2]='TRPM8'
+celltype[celltype$ClusterID %in% c( 14 ),2]='NP'
+celltype[celltype$ClusterID %in% c( 29 ),2]='SST'
+
+celltype[celltype$ClusterID %in% c( 0,1,2,5,6,8,10,11,13,19,22,24,28 ),2]='Glia'
+celltype[celltype$ClusterID %in% c( 4,20,23,25,30,26 ),2]='Immune'
+celltype[celltype$ClusterID %in% c( 3,12,27 ),2]='Fibroblast'
+celltype[celltype$ClusterID %in% c( 7 ),2]='Endothelial_cell'
+celltype[celltype$ClusterID %in% c( 17,18 ),2]='SMC'
+
+
+
+
+head(celltype)
+table(celltype$celltype)
+syno.combined@meta.data$celltype = "NA"
+for(i in 1:nrow(celltype)){
+  syno.combined@meta.data[which(syno.combined@meta.data$integrated_snn_res.0.5 == celltype$ClusterID[i]),'celltype'] <- celltype$celltype[i]}
+table(syno.combined@meta.data$celltype)
+
+
+levels(syno.combined)
+new.cluster.ids <- celltype$celltype
+names(new.cluster.ids) <- levels(syno.combined) 
+syno.combined<- RenameIdents(syno.combined, new.cluster.ids)
+levels(syno.combined)
+
+my_level <- c("LTMR","NF","PEP","TRPM8","NP","SST","Glia","Fibroblast","Immune","Endothelial_cell","SMC")
+Idents(syno.combined) <- factor(Idents(syno.combined), levels = my_level)
+
+```
+
+
+## 1.2 plot
+```{r}
+cell_feature <- df_clean$receptor.symbol
+
+
+DefaultAssay(your_seurat_object) <- "RNA"
+
+DotPlot(object = your_seurat_object, features = cell_feature)+theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=0.5),legend.position="bottom",legend.title = element_text(size=10),legend.text = element_text(size=10))+labs(x="",y="")
+
+
+ggsave("/Users/ziyinglin/Downloads/Bulk_RNAseq/Qing_TG_ctrl/dotplot_TG_Neuron_receptor_onlycellchat.pdf", 
+       height = 4, width = 10, dpi = 300)
+```
+
+
+
+
+
+
+# ** Dura LEC ** 
+## 1. find cluster
+```{r}
+raw_counts <- read.table("/Users/ziyinglin/Downloads/Bulk_RNAseq/Qing_TG_ctrl/dataset2_dissected_dural_raw_counts.txt.gz", 
+                         header = TRUE, 
+                         sep = "\t", 
+                         row.names = 1)
+
+count_matrix <- as.matrix(raw_counts)
+
+seurat_obj <- CreateSeuratObject(counts = count_matrix)
+
+```
+
+```{r}
+seurat_obj<- NormalizeData(seurat_obj , verbose = FALSE)
+seurat_obj<- FindVariableFeatures(seurat_obj ,   nfeatures = 5000)
+```
+
+```{r}
+all.genes <- rownames(seurat_obj)
+
+seurat_obj <- ScaleData(seurat_obj, features = all.genes)
+
+seurat_obj <- RunPCA(seurat_obj, npcs = 200, verbose = FALSE )
+
+seurat_obj <- RunTSNE(seurat_obj, dims = 1:200)
+
+seurat_obj <- RunUMAP(seurat_obj, reduction = "pca", dims = 1:200)
+
+seurat_obj <- FindNeighbors(seurat_obj, reduction = "pca", dims = 1:200)
+
+seurat_obj <- FindClusters(seurat_obj, resolution = 1.0)
+
+save(seurat_obj,file="/Users/ziyinglin/Downloads/Bulk_RNAseq/Qing_TG_ctrl/dura.unlabeled.rdata")
+```
+
+
+## 2.save/load unclustered rdata
+```{r}
+load("~/Downloads/Bulk_RNAseq/Qing_TG_ctrl/LEC_Dura/dura.unlabeled.rdata")
+```
+
+
+```{r}
+DimPlot(seurat_obj, reduction = "umap", label = FALSE)
+ggsave("/Users/ziyinglin/Downloads/Bulk_RNAseq/Qing_TG_ctrl/UMAP_Dura_celltype.pdf", 
+       height = 5, width = 7, dpi = 300)
+```
+
+```{r}
+
+M_collecting <- c("Pdpn","Flt4","Gjc2")
+M_capillary <- c("Prox1","Lyve1","Nrp2","Ccl21a","Reln")
+M_valve <- c("Foxc2","Gata2","Itga9","Nfatc1","Cldn11","Foxc1","Lama5","Gja4","Gja1")
+
+# "Cdh5" =  ve cadherin
+
+cell_feature <- c(M_capillary,M_valve,M_collecting)
+
+DotPlot(object = seurat_obj, features = cell_feature)+theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=0.5),legend.position="bottom",legend.title = element_text(size=10),legend.text = element_text(size=10))+labs(x="",y="")
+
+```
+
+```{r}
+celltype=data.frame(ClusterID=0:2,
+                    celltype= 0:2) 
+
+celltype[celltype$ClusterID %in% c( 0 ),2]='Valve_LEC' 
+celltype[celltype$ClusterID %in% c( 1 ),2]='Capillary_LEC'
+celltype[celltype$ClusterID %in% c( 2 ),2]='Collecting_vessel_LEC'
+
+
+head(celltype)
+table(celltype$celltype)
+seurat_obj@meta.data$celltype = "NA"
+for(i in 1:nrow(celltype)){
+  seurat_obj@meta.data[which(seurat_obj@meta.data$RNA_snn_res.1 == celltype$ClusterID[i]),'celltype'] <- celltype$celltype[i]}
+table(seurat_obj@meta.data$celltype)
+
+levels(seurat_obj)
+new.cluster.ids <- celltype$celltype
+names(new.cluster.ids) <- levels(seurat_obj) 
+seurat_obj<- RenameIdents(seurat_obj, new.cluster.ids)
+levels(seurat_obj)
+
+my_level <- c("Capillary_LEC","Collecting_vessel_LEC","Valve_LEC")
+Idents(seurat_obj) <- factor(Idents(seurat_obj), levels = my_level)
+```
+
+
+```{r}
+cell_feature <- c("Npy1r","Npy2r","Npy4r","Npy5r","Npy6r","Gpr83","Pgr15l","Fap","Mc4r","Npffr2","Prlhr",
+                  "Tacr1","Tacr2",
+                  "Itga1","Itgb1","Itga2","Itga3","Itga9","Itga10","Itga11","Itgav","Itgb8","Cd44","Sdc1","Sdc4","Gp6",
+                  "Negr1",
+                  "Ptprf",
+                  "Plxna1","Kdr","Trem2","Tyrobp",
+                  "Calcr","Ramp1","Ramp2","Ramp3","Calcrl",
+                  "Ptprd","Ptprs",
+                  "Agtr2","Bdkrb2",
+                  "Ntrk1",
+                  "Cadm2","Cadm3","Erbb3","Mag","Sdk2",
+                  "Aqp1",
+                  "Catsper1","Lingo1","Plscr4",
+                  "Gm36028","Unc5d",
+                  "Mog","Ngfr",
+                  "Igsf9b","Ntm","Opcml","Tnfrsf17",
+                  "Plxna4","Plxnc1","F12","Lrp1",
+                  "Tacr3")
+
+DefaultAssay(seurat_obj) <- "RNA"
+
+DotPlot(object = seurat_obj, features = cell_feature)+theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=0.5),legend.position="bottom",legend.title = element_text(size=10),legend.text = element_text(size=10))+labs(x="",y="")
+
+
+ggsave("/Users/ziyinglin/Downloads/Bulk_RNAseq/Qing_TG_ctrl/dotplot_Dura_receptors.pdf", 
+       height = 5, width = 13, dpi = 300)
+
+```
+
+
+
+
+
+
+
